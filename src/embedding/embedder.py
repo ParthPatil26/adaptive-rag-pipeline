@@ -1,9 +1,7 @@
-"""
-src/embedding/embedder.py
---------------------------
-Generates embeddings from document chunks using a HuggingFace
-sentence-transformer model and builds/saves a FAISS index.
-"""
+# embedding/embedder.py
+# builds a FAISS index from the chunks produced by the ingestor
+# using all-MiniLM-L6-v2 because its fast and good enough for this use case
+# TODO: experiment with larger embedding models later
 
 import os
 import json
@@ -14,18 +12,14 @@ from typing import List, Dict, Any
 import faiss
 import numpy as np
 from sentence_transformers import SentenceTransformer
-from loguru import logger
 from dotenv import load_dotenv
 
 load_dotenv()
 
 
 class FAISSEmbedder:
-    """
-    Embeds text chunks and manages a FAISS flat-IP index for
-    fast nearest-neighbour retrieval.
-    """
 
+    # using MiniLM because it's fast - might switch to bge later
     MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
     def __init__(
@@ -38,25 +32,21 @@ class FAISSEmbedder:
         self.model = SentenceTransformer(model_name)
         self.dimension = self.model.get_sentence_embedding_dimension()
 
-        self.index: faiss.IndexFlatIP | None = None
-        self.chunk_store: List[Dict[str, Any]] = []  # parallel list to index vectors
+        self.index = None
+        self.chunk_store: List[Dict[str, Any]] = []
 
-        logger.info(f"FAISSEmbedder ready | model={model_name} | dim={self.dimension}")
-
-    # ------------------------------------------------------------------
-    # Build index
-    # ------------------------------------------------------------------
+        print(f"[embedder] loaded model={model_name}, dim={self.dimension}")
 
     def build_index(self, chunks: List[Dict[str, Any]], batch_size: int = 64) -> None:
-        """Embed all chunks and build a FAISS inner-product index."""
         texts = [c["text"] for c in chunks]
-        logger.info(f"Embedding {len(texts)} chunks (batch_size={batch_size})")
+        print(f"[embedder] embedding {len(texts)} chunks...")
 
+        # normalize embeddings so we can use inner product as cosine sim
         embeddings = self.model.encode(
             texts,
             batch_size=batch_size,
             show_progress_bar=True,
-            normalize_embeddings=True,   # cosine sim via inner product
+            normalize_embeddings=True,
             convert_to_numpy=True,
         ).astype("float32")
 
@@ -64,47 +54,36 @@ class FAISSEmbedder:
         self.index.add(embeddings)
         self.chunk_store = chunks
 
-        logger.info(f"FAISS index built | total vectors={self.index.ntotal}")
+        print(f"[embedder] index built with {self.index.ntotal} vectors")
 
     def build_index_from_file(self, chunks_path: str, batch_size: int = 64) -> None:
         with open(chunks_path) as f:
             chunks = json.load(f)
         self.build_index(chunks, batch_size)
 
-    # ------------------------------------------------------------------
-    # Persist & load
-    # ------------------------------------------------------------------
-
     def save(self) -> None:
-        """Persist FAISS index and chunk metadata to disk."""
         self.index_path.mkdir(parents=True, exist_ok=True)
         faiss.write_index(self.index, str(self.index_path / "index.faiss"))
         with open(self.index_path / "chunks.pkl", "wb") as f:
             pickle.dump(self.chunk_store, f)
-        logger.info(f"Index saved → {self.index_path}")
+        print(f"[embedder] saved index to {self.index_path}")
 
     def load(self) -> None:
-        """Load a persisted FAISS index from disk."""
         index_file = self.index_path / "index.faiss"
         chunks_file = self.index_path / "chunks.pkl"
 
         if not index_file.exists():
-            raise FileNotFoundError(f"No FAISS index found at {self.index_path}")
+            raise FileNotFoundError(f"no index at {self.index_path} - run build first")
 
         self.index = faiss.read_index(str(index_file))
         with open(chunks_file, "rb") as f:
             self.chunk_store = pickle.load(f)
 
-        logger.info(f"Index loaded | vectors={self.index.ntotal}")
-
-    # ------------------------------------------------------------------
-    # Query
-    # ------------------------------------------------------------------
+        print(f"[embedder] loaded index with {self.index.ntotal} vectors")
 
     def search(self, query: str, top_k: int = 3) -> List[Dict[str, Any]]:
-        """Return top-k most similar chunks for a query string."""
         if self.index is None:
-            raise RuntimeError("Index not built or loaded. Call build_index() or load() first.")
+            raise RuntimeError("index not built - call build_index() or load() first")
 
         q_emb = self.model.encode(
             [query], normalize_embeddings=True, convert_to_numpy=True
@@ -123,17 +102,13 @@ class FAISSEmbedder:
         return results
 
 
-# ------------------------------------------------------------------
-# CLI
-# ------------------------------------------------------------------
-
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--chunks", default="data/chunks.json")
     parser.add_argument("--index-path", default="data/faiss_index")
-    parser.add_argument("--query", default=None, help="Optional test query after building")
+    parser.add_argument("--query", default=None)
     args = parser.parse_args()
 
     embedder = FAISSEmbedder(index_path=args.index_path)

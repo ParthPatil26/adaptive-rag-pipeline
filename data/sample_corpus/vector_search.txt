@@ -1,0 +1,9 @@
+Vector Search and Embeddings
+
+Dense vector search is the backbone of modern RAG systems. Text is converted into high-dimensional vectors (embeddings) using encoder models like BERT, sentence-transformers, or proprietary models from OpenAI and Cohere. These embeddings capture semantic meaning such that similar texts are close to each other in the vector space.
+
+FAISS (Facebook AI Similarity Search) is an open-source library for efficient similarity search over dense vectors. It supports several index types. The simplest is IndexFlatL2 which does exact brute-force search. For large datasets, approximate nearest neighbor indexes like IndexIVFFlat or HNSW trade a small amount of accuracy for much faster query times.
+
+When using cosine similarity instead of L2 distance, vectors should be normalized to unit length. This allows inner product search (IndexFlatIP) to serve as cosine similarity, which is often preferred for text embeddings.
+
+Chunking strategy significantly affects retrieval quality. Common approaches include fixed-size chunking with overlap (e.g., 512 tokens with 64-token overlap), sentence-level chunking, and semantic chunking which groups sentences with similar meaning. The right chunk size depends on the embedding model's context window and the nature of the documents.

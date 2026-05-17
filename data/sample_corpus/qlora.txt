@@ -1,0 +1,9 @@
+QLoRA: Efficient Fine-tuning of Large Language Models
+
+QLoRA (Quantized Low-Rank Adaptation) is a parameter-efficient fine-tuning method that enables fine-tuning of large language models on consumer-grade hardware. It was introduced by Dettmers et al. in 2023 and combines two key techniques: 4-bit NF4 quantization and LoRA adapters.
+
+Standard LoRA (Low-Rank Adaptation) freezes the pre-trained model weights and injects small trainable rank decomposition matrices into the attention layers. Instead of updating a full weight matrix W, LoRA learns two smaller matrices A and B such that the update is W + alpha * A * B, where alpha is a scaling factor. The rank r controls the number of trainable parameters.
+
+QLoRA extends this by quantizing the frozen base model weights to 4-bit NF4 (NormalFloat4) format, which reduces memory consumption dramatically. Double quantization further compresses the quantization constants themselves. The LoRA adapters are kept in full precision (bfloat16) during training.
+
+In practice, QLoRA allows fine-tuning a 7B parameter model on a single 24GB GPU, and a 3B model on GPUs with as little as 8GB VRAM. The key hyperparameters are LoRA rank r (typically 8-64), lora_alpha (usually 2x rank), and which modules to target (q_proj, v_proj are standard starting points).

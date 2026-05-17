@@ -1,9 +1,6 @@
-"""
-src/llm/inference.py
----------------------
-Loads the fine-tuned QLoRA adapter on top of the base LLaMA model
-and exposes a simple generate() interface used by the FastAPI server.
-"""
+# llm/inference.py
+# loads the fine-tuned QLoRA adapter and runs inference
+# left-padding is important for batched generation - took me a while to figure that out
 
 import os
 import time
@@ -12,7 +9,6 @@ from typing import List
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from peft import PeftModel
-from loguru import logger
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -27,10 +23,6 @@ BNB_CONFIG = BitsAndBytesConfig(
 
 
 class LLMInference:
-    """
-    Singleton-style inference wrapper that loads the base model once
-    and merges the LoRA adapter for efficient generation.
-    """
 
     def __init__(
         self,
@@ -48,16 +40,17 @@ class LLMInference:
         self._load(device)
 
     def _load(self, device: str) -> None:
-        logger.info(f"Loading tokenizer from {self.base_model}")
+        print(f"[inference] loading tokenizer from {self.base_model}")
         self.tokenizer = AutoTokenizer.from_pretrained(
             self.base_model,
             token=os.getenv("HF_TOKEN"),
             trust_remote_code=True,
         )
         self.tokenizer.pad_token = self.tokenizer.eos_token
-        self.tokenizer.padding_side = "left"   # left-pad for batched generation
+        # left padding needed for batch generation - right padding causes bad outputs
+        self.tokenizer.padding_side = "left"
 
-        logger.info("Loading 4-bit quantized base model...")
+        print("[inference] loading quantized base model...")
         base = AutoModelForCausalLM.from_pretrained(
             self.base_model,
             quantization_config=BNB_CONFIG,
@@ -66,17 +59,13 @@ class LLMInference:
             trust_remote_code=True,
         )
 
-        logger.info(f"Loading LoRA adapter from {self.adapter_path}")
+        print(f"[inference] merging adapter from {self.adapter_path}")
         self.model = PeftModel.from_pretrained(base, self.adapter_path)
         self.model.eval()
-        logger.info("Model ready for inference")
+        print("[inference] model ready")
 
     @torch.inference_mode()
-    def generate(self, prompts: List[str], max_new_tokens: int | None = None) -> List[str]:
-        """
-        Generate responses for a batch of prompts.
-        Returns one response string per prompt.
-        """
+    def generate(self, prompts: List[str], max_new_tokens: int = None) -> List[str]:
         max_new_tokens = max_new_tokens or self.max_new_tokens
         t0 = time.perf_counter()
 
@@ -91,29 +80,25 @@ class LLMInference:
         output_ids = self.model.generate(
             **inputs,
             max_new_tokens=max_new_tokens,
-            do_sample=False,           # greedy decoding for deterministic output
-            temperature=1.0,
+            do_sample=False,
             repetition_penalty=1.1,
             pad_token_id=self.tokenizer.eos_token_id,
         )
 
-        # Decode only the newly generated tokens (skip the prompt)
+        # only decode the newly generated tokens, not the prompt
         prompt_len = inputs["input_ids"].shape[1]
         responses = self.tokenizer.batch_decode(
             output_ids[:, prompt_len:], skip_special_tokens=True
         )
 
         elapsed_ms = (time.perf_counter() - t0) * 1000
-        logger.debug(f"Batch of {len(prompts)} generated in {elapsed_ms:.1f}ms")
+        print(f"[inference] batch of {len(prompts)} in {elapsed_ms:.1f}ms")
 
         return [r.strip() for r in responses]
 
 
-# ------------------------------------------------------------------
-# Singleton instance (imported by FastAPI)
-# ------------------------------------------------------------------
-
-_llm: LLMInference | None = None
+# singleton - load once, reuse across requests
+_llm = None
 
 
 def get_llm() -> LLMInference:

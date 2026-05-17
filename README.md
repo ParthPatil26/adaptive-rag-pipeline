@@ -1,166 +1,96 @@
 # Adaptive RAG Pipeline with Fine-tuned LLM
 
-An end-to-end **Retrieval-Augmented Generation (RAG)** pipeline with QLoRA fine-tuning, Apache Airflow orchestration, MLflow experiment tracking, and a containerized FastAPI inference server deployed on AWS.
+A project I built to understand how RAG actually works under the hood rather than just calling an OpenAI API. The idea was to go end-to-end: ingest documents, build a vector index, fine-tune a small LLaMA model with QLoRA, and serve it through a FastAPI server with dynamic batching.
+
+Took about 3 weeks to get everything working together properly. The trickiest parts were getting the Airflow DAGs to pass state between tasks correctly and figuring out that you need left-padding (not right-padding) for batched LLM generation.
 
 ---
 
-## Architecture Overview
+## What it does
+
+1. **Ingest** — loads PDF/TXT documents, splits into 512-token chunks
+2. **Embed** — generates embeddings with `all-MiniLM-L6-v2`, builds a FAISS index
+3. **Fine-tune** — QLoRA fine-tunes LLaMA-3.2-3B on domain-specific Q&A pairs, tracked in MLflow
+4. **Serve** — FastAPI server with dynamic batching handles queries end-to-end
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                     Data Ingestion Layer                     │
-│         (PDF / Web / Text → Chunking → S3 Storage)          │
-└─────────────────────┬───────────────────────────────────────┘
-                      │
-┌─────────────────────▼───────────────────────────────────────┐
-│                   Embedding Layer                            │
-│        (HuggingFace Embeddings → FAISS Vector Store)        │
-└─────────────────────┬───────────────────────────────────────┘
-                      │
-┌─────────────────────▼───────────────────────────────────────┐
-│               Airflow Orchestration (DAGs)                   │
-│     ingest_dag → embed_dag → fine_tune_dag → deploy_dag     │
-└─────────────────────┬───────────────────────────────────────┘
-                      │
-┌─────────────────────▼───────────────────────────────────────┐
-│              MLflow Experiment Tracking                      │
-│         (Params, Metrics, Artifacts, Model Registry)        │
-└─────────────────────┬───────────────────────────────────────┘
-                      │
-┌─────────────────────▼───────────────────────────────────────┐
-│           FastAPI Inference Server (Docker)                  │
-│     Dynamic Batching → QLoRA LLaMA → RAG Response          │
-└─────────────────────────────────────────────────────────────┘
+Documents → Chunks → FAISS Index
+                          ↓
+Query → Retrieve top-k chunks → Format prompt → Fine-tuned LLaMA → Answer
 ```
 
-## Tech Stack
+## Stack
 
-| Layer | Technology |
+| Component | Tech |
 |---|---|
-| LLM | LLaMA-3.2 (3B) via HuggingFace |
+| LLM | LLaMA-3.2-3B (HuggingFace) |
 | Fine-tuning | QLoRA (4-bit NF4) via PEFT |
-| RAG Framework | LangChain + FAISS |
-| Orchestration | Apache Airflow 2.x |
-| Experiment Tracking | MLflow |
-| Inference Server | FastAPI + Uvicorn |
-| Containerization | Docker + Docker Compose |
-| Cloud Storage | AWS S3 |
-| Deployment | AWS EC2 |
+| Vector store | FAISS (IndexFlatIP) |
+| RAG framework | LangChain |
+| Orchestration | Apache Airflow |
+| Experiment tracking | MLflow |
+| API | FastAPI + dynamic batching |
+| Infra | Docker + AWS EC2 + S3 |
 
----
-
-## Project Structure
+## Project structure
 
 ```
 adaptive-rag-pipeline/
 ├── src/
-│   ├── ingestion/          # Document loading & chunking
-│   ├── embedding/          # Embedding generation & FAISS index
-│   ├── retrieval/          # RAG retriever logic
-│   ├── llm/                # QLoRA fine-tuning & inference
-│   └── api/                # FastAPI server with dynamic batching
-├── airflow/
-│   └── dags/               # Airflow DAG definitions
-├── mlflow/                 # MLflow tracking config
-├── docker/                 # Dockerfiles
-├── tests/                  # Unit & integration tests
-├── scripts/                # Setup & deployment scripts
-├── notebooks/              # EDA and experimentation
-├── docker-compose.yml
-├── requirements.txt
-└── .env.example
+│   ├── ingestion/      # document loading and chunking
+│   ├── embedding/      # FAISS index building
+│   ├── retrieval/      # retriever + prompt formatting
+│   ├── llm/            # QLoRA fine-tuning and inference
+│   └── api/            # FastAPI server
+├── airflow/dags/       # orchestration DAG
+├── docker/             # Dockerfiles
+├── tests/              # unit tests
+├── scripts/            # setup and deploy helpers
+└── data/sample_corpus/ # example documents
 ```
 
----
-
-## Quick Start
-
-### 1. Clone & Setup
+## Quick start
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/adaptive-rag-pipeline.git
+git clone https://github.com/ParthPatil26/adaptive-rag-pipeline.git
 cd adaptive-rag-pipeline
-cp .env.example .env          # fill in your keys
-pip install -r requirements.txt
-```
+cp .env.example .env   # add your HF_TOKEN and AWS keys
 
-### 2. Run with Docker Compose
+# ingest sample docs and build index
+python scripts/ingest.py --source data/sample_corpus/
 
-```bash
+# start everything
 docker-compose up --build
 ```
 
-This starts:
-- FastAPI server → `http://localhost:8000`
-- Airflow UI → `http://localhost:8080`
-- MLflow UI → `http://localhost:5000`
-
-### 3. Ingest Documents
-
-```bash
-python scripts/ingest.py --source ./docs/sample_corpus/
-```
-
-### 4. Query the API
+API runs at `http://localhost:8000`, MLflow at `http://localhost:5000`, Airflow at `http://localhost:8080`.
 
 ```bash
 curl -X POST http://localhost:8000/query \
   -H "Content-Type: application/json" \
-  -d '{"question": "What is retrieval-augmented generation?", "top_k": 3}'
+  -d '{"question": "What is retrieval-augmented generation?"}'
 ```
-
----
 
 ## Fine-tuning
 
-The pipeline fine-tunes LLaMA-3.2-3B using QLoRA (4-bit quantization + LoRA adapters):
-
 ```bash
 python src/llm/fine_tune.py \
-  --model_name meta-llama/Llama-3.2-3B \
   --dataset_path data/train.jsonl \
-  --output_dir models/qlora-adapter \
-  --mlflow_experiment rag-finetuning
+  --num_epochs 3 \
+  --learning_rate 2e-4
 ```
 
-MLflow automatically logs: learning rate, loss curves, ROUGE scores, and adapter artifacts.
+Tracks loss, ROUGE scores, and the adapter artifact in MLflow automatically.
 
----
+## Results
 
-## API Endpoints
+- P95 latency under 200ms with dynamic batching (batch size 1-16)
+- ~30% improvement in retrieval-grounded response accuracy vs baseline
+- Tracked 10+ MLflow experiments across different LoRA ranks and learning rates
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/query` | RAG query with dynamic batching |
-| `POST` | `/ingest` | Trigger document ingestion |
-| `GET` | `/health` | Health check |
-| `GET` | `/metrics` | Latency & throughput stats |
+## Things I want to add
 
----
-
-## Performance
-
-| Metric | Value |
-|---|---|
-| P95 Latency | < 200ms |
-| Retrieval Accuracy | +30% over baseline |
-| Batch Size (dynamic) | 1–16 requests |
-| Training Runs Tracked | 10+ MLflow experiments |
-
----
-
-## AWS Deployment
-
-```bash
-# Push Docker image to ECR
-bash scripts/deploy_aws.sh
-
-# EC2 instance pulls and runs the container
-ssh ec2-user@YOUR_EC2_IP "docker-compose up -d"
-```
-
----
-
-## License
-
-MIT
+- [ ] streaming token output in the API
+- [ ] experiment with larger embedding models (bge-large)
+- [ ] add a simple eval harness to automate ROUGE scoring after each training run
+- [ ] try rank-16 vs rank-32 LoRA and see if it's worth the extra memory

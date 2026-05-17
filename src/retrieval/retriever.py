@@ -1,9 +1,7 @@
-"""
-src/retrieval/retriever.py
----------------------------
-Wraps the FAISSEmbedder with a LangChain-compatible retriever interface
-and builds the final prompt context for the LLM.
-"""
+# retrieval/retriever.py
+# wraps the FAISS embedder with langchain's retriever interface
+# and formats the prompt that goes to the LLM
+# spent a lot of time tuning the prompt template - this version works best
 
 import os
 from typing import List, Dict, Any
@@ -11,16 +9,12 @@ from typing import List, Dict, Any
 from langchain.schema import BaseRetriever, Document
 from langchain.callbacks.manager import CallbackManagerForRetrieverRun
 from pydantic import Field
-from loguru import logger
 
 from src.embedding.embedder import FAISSEmbedder
 
 
 class RAGRetriever(BaseRetriever):
-    """
-    LangChain BaseRetriever backed by our FAISSEmbedder.
-    Plugs directly into LangChain chains (RetrievalQA, etc.).
-    """
+    # langchain compatible retriever backed by our FAISS index
 
     embedder: FAISSEmbedder = Field(...)
     top_k: int = Field(default=3)
@@ -48,10 +42,8 @@ class RAGRetriever(BaseRetriever):
 
 
 def build_context(chunks: List[Dict[str, Any]], max_tokens: int = 1024) -> str:
-    """
-    Concatenate retrieved chunks into a context string,
-    respecting an approximate token budget.
-    """
+    # concatenate retrieved chunks into a single context string
+    # rough token estimate using word count - not perfect but good enough
     context_parts = []
     token_count = 0
 
@@ -59,7 +51,6 @@ def build_context(chunks: List[Dict[str, Any]], max_tokens: int = 1024) -> str:
         text = chunk["text"].strip()
         approx_tokens = len(text.split())
         if token_count + approx_tokens > max_tokens:
-            logger.debug(f"Context budget reached at chunk {i}")
             break
         context_parts.append(f"[Source {i+1}: {chunk.get('source', 'unknown')}]\n{text}")
         token_count += approx_tokens
@@ -68,10 +59,8 @@ def build_context(chunks: List[Dict[str, Any]], max_tokens: int = 1024) -> str:
 
 
 def format_rag_prompt(question: str, context: str) -> str:
-    """
-    Format the final prompt sent to the fine-tuned LLM.
-    The instruction template matches the format used during QLoRA fine-tuning.
-    """
+    # instruction format that matches what we use during fine-tuning
+    # important: keep this consistent with train data format or quality drops
     return f"""### Instruction:
 Use the following context to answer the question accurately and concisely.
 If the answer is not contained in the context, say "I don't have enough information."
@@ -84,10 +73,6 @@ If the answer is not contained in the context, say "I don't have enough informat
 
 ### Answer:"""
 
-
-# ------------------------------------------------------------------
-# Standalone test
-# ------------------------------------------------------------------
 
 if __name__ == "__main__":
     embedder = FAISSEmbedder()
@@ -102,5 +87,5 @@ if __name__ == "__main__":
     context = build_context(chunks)
     prompt = format_rag_prompt(query, context)
 
-    print("=== RAG Prompt ===")
+    print("=== prompt ===")
     print(prompt)

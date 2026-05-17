@@ -1,17 +1,10 @@
-"""
-src/llm/fine_tune.py
----------------------
-Fine-tunes LLaMA-3.2-3B using QLoRA (4-bit NF4 quantization + LoRA adapters).
-Logs all hyperparameters, loss curves, and ROUGE scores to MLflow.
-Saves the adapter to S3 via the MLflow model registry.
-
-Usage:
-    python src/llm/fine_tune.py \
-        --model_name meta-llama/Llama-3.2-3B \
-        --dataset_path data/train.jsonl \
-        --output_dir models/qlora-adapter \
-        --mlflow_experiment rag-finetuning
-"""
+# llm/fine_tune.py
+# QLoRA fine-tuning script for LLaMA-3.2-3B
+# uses 4-bit NF4 quantization + LoRA adapters to fit in GPU memory
+# reference: https://arxiv.org/abs/2305.14314 (QLoRA paper)
+#
+# usage:
+#   python src/llm/fine_tune.py --dataset_path data/train.jsonl --num_epochs 3
 
 import os
 import argparse
@@ -31,42 +24,33 @@ from transformers import (
 from peft import LoraConfig, get_peft_model, TaskType, prepare_model_for_kbit_training
 from trl import SFTTrainer
 from evaluate import load as load_metric
-from loguru import logger
 from dotenv import load_dotenv
 
 load_dotenv()
 
 
-# -----------------------------------------------------------------------
-# Config
-# -----------------------------------------------------------------------
-
+# lora config - r=16 worked better than r=8 in my experiments
+# higher rank = more params = slower but better quality
 LORA_CONFIG = LoraConfig(
     task_type=TaskType.CAUSAL_LM,
-    r=16,                    # LoRA rank
-    lora_alpha=32,           # scaling factor
+    r=16,
+    lora_alpha=32,
     lora_dropout=0.05,
     target_modules=["q_proj", "v_proj", "k_proj", "o_proj"],
     bias="none",
 )
 
+# 4-bit NF4 quantization - this is what makes it fit on a single GPU
 BNB_CONFIG = BitsAndBytesConfig(
     load_in_4bit=True,
-    bnb_4bit_quant_type="nf4",          # NF4 quantization
+    bnb_4bit_quant_type="nf4",
     bnb_4bit_compute_dtype=torch.bfloat16,
-    bnb_4bit_use_double_quant=True,     # QLoRA double quantization
+    bnb_4bit_use_double_quant=True,  # double quant saves a bit more memory
 )
 
 
-# -----------------------------------------------------------------------
-# Dataset helpers
-# -----------------------------------------------------------------------
-
 def load_jsonl_dataset(path: str) -> Dataset:
-    """
-    Expects JSONL with fields: {"instruction": ..., "context": ..., "response": ...}
-    Formats them into the instruction-tuning template.
-    """
+    # expects: {"instruction": ..., "context": ..., "response": ...}
     records = []
     with open(path) as f:
         for line in f:
@@ -75,6 +59,7 @@ def load_jsonl_dataset(path: str) -> Dataset:
                 records.append(json.loads(line))
 
     def format_record(r):
+        # format must match what we use at inference time
         text = (
             f"### Instruction:\n{r['instruction']}\n\n"
             f"### Context:\n{r.get('context', '')}\n\n"
@@ -83,18 +68,15 @@ def load_jsonl_dataset(path: str) -> Dataset:
         return {"text": text}
 
     dataset = Dataset.from_list([format_record(r) for r in records])
-    logger.info(f"Loaded {len(dataset)} training examples from {path}")
+    print(f"[fine_tune] loaded {len(dataset)} training examples from {path}")
     return dataset
 
-
-# -----------------------------------------------------------------------
-# Evaluation
-# -----------------------------------------------------------------------
 
 def compute_rouge(trainer, eval_dataset, tokenizer) -> dict:
     rouge = load_metric("rouge")
     predictions, references = [], []
 
+    # only eval on first 50 examples to save time
     for sample in eval_dataset.select(range(min(50, len(eval_dataset)))):
         inputs = tokenizer(
             sample["text"].split("### Answer:")[0] + "### Answer:",
@@ -117,18 +99,13 @@ def compute_rouge(trainer, eval_dataset, tokenizer) -> dict:
     return {k: round(v, 4) for k, v in scores.items()}
 
 
-# -----------------------------------------------------------------------
-# Main fine-tuning routine
-# -----------------------------------------------------------------------
-
 def fine_tune(args):
     mlflow.set_tracking_uri(os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000"))
     mlflow.set_experiment(args.mlflow_experiment)
 
     with mlflow.start_run(run_name=f"qlora-{args.model_name.split('/')[-1]}") as run:
-        logger.info(f"MLflow run: {run.info.run_id}")
+        print(f"[fine_tune] mlflow run: {run.info.run_id}")
 
-        # Log hyperparameters
         mlflow.log_params({
             "model_name": args.model_name,
             "lora_r": LORA_CONFIG.r,
@@ -141,8 +118,7 @@ def fine_tune(args):
             "batch_size": args.batch_size,
         })
 
-        # Load tokenizer
-        logger.info(f"Loading tokenizer: {args.model_name}")
+        print(f"[fine_tune] loading tokenizer...")
         tokenizer = AutoTokenizer.from_pretrained(
             args.model_name,
             token=os.getenv("HF_TOKEN"),
@@ -151,8 +127,7 @@ def fine_tune(args):
         tokenizer.pad_token = tokenizer.eos_token
         tokenizer.padding_side = "right"
 
-        # Load quantized model
-        logger.info("Loading 4-bit quantized model...")
+        print(f"[fine_tune] loading 4-bit quantized model...")
         model = AutoModelForCausalLM.from_pretrained(
             args.model_name,
             quantization_config=BNB_CONFIG,
@@ -164,11 +139,9 @@ def fine_tune(args):
         model = get_peft_model(model, LORA_CONFIG)
         model.print_trainable_parameters()
 
-        # Dataset
         dataset = load_jsonl_dataset(args.dataset_path)
         split = dataset.train_test_split(test_size=0.1, seed=42)
 
-        # Training arguments
         training_args = TrainingArguments(
             output_dir=args.output_dir,
             num_train_epochs=args.num_epochs,
@@ -181,7 +154,7 @@ def fine_tune(args):
             evaluation_strategy="epoch",
             save_strategy="epoch",
             load_best_model_at_end=True,
-            report_to="none",   # we handle MLflow manually
+            report_to="none",
             warmup_ratio=0.05,
             lr_scheduler_type="cosine",
         )
@@ -196,39 +169,30 @@ def fine_tune(args):
             tokenizer=tokenizer,
         )
 
-        logger.info("Starting QLoRA fine-tuning...")
+        print("[fine_tune] starting training...")
         train_result = trainer.train()
 
-        # Log training metrics
         mlflow.log_metrics({
             "train_loss": train_result.training_loss,
             "train_runtime_s": train_result.metrics.get("train_runtime", 0),
-            "train_samples_per_second": train_result.metrics.get("train_samples_per_second", 0),
+            "samples_per_second": train_result.metrics.get("train_samples_per_second", 0),
         })
 
-        # Evaluate ROUGE
-        logger.info("Computing ROUGE scores on eval set...")
+        print("[fine_tune] computing rouge scores...")
         rouge_scores = compute_rouge(trainer, split["test"], tokenizer)
         mlflow.log_metrics(rouge_scores)
-        logger.info(f"ROUGE scores: {rouge_scores}")
+        print(f"[fine_tune] rouge: {rouge_scores}")
 
-        # Save adapter
         output_path = Path(args.output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
         trainer.model.save_pretrained(str(output_path))
         tokenizer.save_pretrained(str(output_path))
-        logger.info(f"Adapter saved to {output_path}")
 
-        # Log model artifact to MLflow
         mlflow.log_artifacts(str(output_path), artifact_path="qlora-adapter")
-        logger.info("Adapter logged to MLflow artifacts")
+        print(f"[fine_tune] adapter saved to {output_path} and logged to mlflow")
 
     return run.info.run_id
 
-
-# -----------------------------------------------------------------------
-# CLI
-# -----------------------------------------------------------------------
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -242,4 +206,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     run_id = fine_tune(args)
-    print(f"\nFine-tuning complete. MLflow run ID: {run_id}")
+    print(f"\ndone. mlflow run id: {run_id}")
