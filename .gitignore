@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+*.env.local
+
+# Data & Models (too large for git — use S3)
+data/chunks.json
+data/faiss_index/
+models/
+
+# MLflow
+mlruns/
+mlflow.db
+
+# Airflow
+airflow/airflow.db
+airflow/logs/
+airflow/plugins/
+
+# Docker
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
